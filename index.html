@@ -10714,7 +10714,539 @@ function promptModal(p,socio,fix){
   modal({title:fix?"Prompt correttivo · passaggio al mensile":"Prompt per Augusta Holding",wide:true,body:b,ok:null,cancel:"Chiudi"});
 }
 
-const APP_VER="v25 · 28.10.2026";
+/* ======================================================================
+   v26 — DOCUMENTI: fascicolo dell'operazione
+          Via le cartelle fatte a mano: ogni documento ha un TIPO e sta
+          in una delle fasi fisse dell'operazione. Checklist di quello
+          che manca. Le vecchie cartelle restano solo come permessi.
+   ====================================================================== */
+const FASI=[
+  {k:"acquisto",n:"Acquisto",   d:"Atti, compromesso, rogito, catasto",      fold:"Atti e Rogiti"},
+  {k:"progetto",n:"Progetto e permessi", d:"Tavole, SCIA, relazioni",        fold:"Progetto e Permessi"},
+  {k:"cantiere",n:"Cantiere",   d:"Imprese, preventivi, SAL, foto",          fold:"Imprese e Preventivi"},
+  {k:"finanza", n:"Finanza",    d:"Fatture, bonifici, mutuo, polizze",       fold:"Fatture e Pagamenti"},
+  {k:"vendita", n:"Vendita",    d:"Agenzia, proposte, rogito di vendita",    fold:"Vendita e Agenzia"},
+  {k:"altro",   n:"Altro",      d:"Quello che non rientra nelle fasi",       fold:"Varie"}
+];
+/* ogni tipo: chiave, nome, fase di default, come riconoscerlo dal nome del file */
+const TIPI=[
+  {k:"provenienza",n:"Atto di provenienza",   f:"acquisto",s:"Provenienza",re:/provenien/i},
+  {k:"compromesso",n:"Compromesso · preliminare",f:"acquisto",s:"Compromesso",re:/preliminar|compromess/i},
+  {k:"rogito",     n:"Rogito · atto notarile",f:"acquisto",s:"Rogito",re:/rogito|atto\s*notar/i},
+  {k:"proposta",   n:"Proposta d'acquisto",   f:"acquisto",s:"Proposta",re:/proposta/i},
+  {k:"visura",     n:"Visura catastale",      f:"acquisto",re:/visura/i},
+  {k:"planimetria",n:"Planimetria catastale", f:"acquisto",s:"Planimetria",re:/planimetr/i},
+  {k:"allegato",   n:"Allegato contrattuale", f:"acquisto",s:"Allegato",re:/allegato/i},
+
+  {k:"statofatto", n:"Stato di fatto",        f:"progetto",s:"Stato di fatto",re:/_sdf|stato\s*di\s*fatto/i},
+  {k:"progetto",   n:"Tavola di progetto",    f:"progetto",s:"Tavola",re:/_prg|progetto|tavola|particolare|esecutiv|pianta/i},
+  {k:"permesso",   n:"Permesso · SCIA, CILA", f:"progetto",s:"Permesso",re:/scia|cila|permess|allpdc|consos|titolo\s*edil/i},
+  {k:"relazione",  n:"Relazione tecnica",     f:"progetto",s:"Relazione",re:/relazione|tecnica/i},
+  {k:"render",     n:"Render",                f:"progetto",re:/render/i},
+  {k:"ape",        n:"APE · certificazione energetica",f:"progetto",s:"APE",re:/\bape\b|energetic/i},
+
+  {k:"preventivo", n:"Preventivo · computo",  f:"cantiere",s:"Preventivo",re:/preventiv|computo|metrico/i},
+  {k:"contratto",  n:"Contratto d'appalto",   f:"cantiere",s:"Contratto d'appalto",re:/appalto|contratto/i},
+  {k:"sal",        n:"SAL · stato avanzamento",f:"cantiere",s:"SAL",re:/\bsal\b|avanzament/i},
+  {k:"foto",       n:"Foto di cantiere",      f:"cantiere",re:/foto|photo|img[_-]|dsc[_-]/i},
+  {k:"collaudo",   n:"Collaudo e conformità", f:"cantiere",s:"Collaudo",re:/collaud|conformit/i},
+  {k:"impresa",    n:"Documenti impresa · DURC",f:"cantiere",s:"Documenti impresa",re:/durc|camerale|cciaa|visura\s*impresa/i},
+
+  {k:"fattura",    n:"Fattura",               f:"finanza", re:/fatt/i},
+  {k:"bonifico",   n:"Bonifico · ricevuta di pagamento",f:"finanza",s:"Bonifico",re:/bonific|sepa|quietanz|ricevuta/i},
+  {k:"mutuo",      n:"Mutuo · banca",         f:"finanza", s:"Mutuo",re:/mutuo|erogazion|delibera/i},
+  {k:"f24",        n:"F24 · tributi e oneri", f:"finanza", s:"F24 e oneri",re:/f24|tribut|oneri|imu/i},
+  {k:"polizza",    n:"Polizza assicurativa",  f:"finanza", s:"Polizza",re:/polizza|assicuraz/i},
+
+  {k:"mandato",    n:"Mandato all'agenzia",   f:"vendita", s:"Mandato",re:/mandato|incarico/i},
+  {k:"annuncio",   n:"Materiale di vendita",  f:"vendita", s:"Materiale vendita",re:/annuncio|brochure|listino|servizio\s*foto/i},
+  {k:"propostav",  n:"Proposta ricevuta",     f:"vendita", s:"Proposta ricevuta",re:/offerta/i},
+  {k:"rogitov",    n:"Rogito di vendita",     f:"vendita", s:"Rogito di vendita",re:/rogito\s*vend|atto\s*vend/i},
+
+  {k:"altro",      n:"Altro",                 f:"altro",   re:null}
+];
+/* documenti tipici attesi in ogni fase */
+const CHECK={
+  acquisto:["provenienza","compromesso","visura","planimetria","rogito"],
+  progetto:["statofatto","progetto","permesso","relazione","ape"],
+  cantiere:["preventivo","contratto","sal","collaudo","foto"],
+  finanza:["fattura","bonifico","mutuo","polizza"],
+  vendita:["mandato","annuncio","propostav","rogitov"],
+  altro:[]
+};
+const TMAP=(()=>{const m={};TIPI.forEach(t=>m[t.k]=t);return m})();
+const FMAP=(()=>{const m={};FASI.forEach(f=>m[f.k]=f);return m})();
+function tipoName(k){ return (TMAP[k]||TMAP.altro).n }
+function tipoShort(k){ const t=TMAP[k]||TMAP.altro; return t.s||t.n }
+function faseName(k){ return (FMAP[k]||FMAP.altro).n }
+function faseFolder(k){ return (FMAP[k]||FMAP.altro).fold }
+function tipiOfFase(k){ const a=TIPI.filter(t=>t.f===k).map(t=>t.k); if(a.indexOf("altro")<0) a.push("altro"); return a }
+
+/* ---- riconoscimento automatico ---- */
+function guessTipo(f){
+  const nm=String(f&&f.name||"");
+  for(const t of TIPI){ if(t.re&&t.re.test(nm)) return t.k }
+  const other=String((f&&f.desc)||"")+" "+String((f&&f.batchNote)||"");
+  for(const t of TIPI){ if(t.re&&t.re.test(other)) return t.k }
+  return "altro";
+}
+const FOLDFASE=(()=>{const m={};FASI.forEach(x=>m[folderKey(x.fold)]=x.k);m[folderKey("Foto Cantiere")]="cantiere";return m})();
+function guessFase(f,tk){
+  const root=parentOf(String(f&&f.folder||""))||String(f&&f.folder||"");
+  const hit=FOLDFASE[folderKey(root)];
+  if(hit) return hit;
+  return (TMAP[tk]||TMAP.altro).f;
+}
+function tipoOf(f){ return (f&&f.tipo&&TMAP[f.tipo])?f.tipo:guessTipo(f) }
+function faseOf(f){ if(f&&f.fase&&FMAP[f.fase]) return f.fase; return guessFase(f,tipoOf(f)) }
+function isAuto(f){ return !(f&&f.tipo&&TMAP[f.tipo]) }
+
+/* ---- checklist: cosa manca ---- */
+function skipList(p){ return (p&&p.docSkip)||[] }
+function isSkipped(p,fk,tk){ return skipList(p).indexOf(fk+":"+tk)>=0 }
+function missingOf(p,files,fk){
+  const have={}; files.filter(f=>faseOf(f)===fk).forEach(f=>have[tipoOf(f)]=1);
+  return (CHECK[fk]||[]).filter(t=>!have[t]&&!isSkipped(p,fk,t));
+}
+function faseStats(p,files,fk){
+  const tot=(CHECK[fk]||[]).length;
+  const miss=missingOf(p,files,fk).length;
+  const skip=(CHECK[fk]||[]).filter(t=>isSkipped(p,fk,t)).length;
+  return {tot:tot,miss:miss,done:tot-miss,skip:skip,pct:tot?Math.round((tot-miss)/tot*100):100,
+    n:files.filter(f=>faseOf(f)===fk).length};
+}
+
+/* ---- classificazione guidata dei documenti già caricati ---- */
+function classifyModal(p,files){
+  const items=files.map(f=>({f:f,tipo:tipoOf(f),fase:faseOf(f)}));
+  const b=el("div");
+  b.innerHTML='<p class="muted" style="font-size:12.5px;margin-bottom:12px">Ho riconosciuto il tipo di ogni documento dal nome e dalla descrizione. '+
+    'Controlla e correggi dove serve: da qui in poi i documenti vivono nel fascicolo, non più nelle cartelle.</p>'+
+    '<div class="clslist" id="cl_l"></div>';
+  const draw=()=>{
+    const host=$("#cl_l",b); host.innerHTML="";
+    items.forEach((it,i)=>{
+      const r=el("div","clsrow");
+      r.innerHTML='<span class="fx" style="color:'+extColor(fileExt(it.f))+'">'+esc((fileExt(it.f)||"?").toUpperCase())+'</span>'+
+        '<div class="cn"><b>'+esc(it.f.name)+'</b>'+(it.f.desc?'<span>'+esc(it.f.desc)+'</span>':'')+'</div>'+
+        '<select class="inp" data-t="'+i+'">'+TIPI.map(t=>'<option value="'+t.k+'"'+(t.k===it.tipo?" selected":"")+'>'+esc(t.n)+'</option>').join("")+'</select>'+
+        '<select class="inp" data-f="'+i+'">'+FASI.map(x=>'<option value="'+x.k+'"'+(x.k===it.fase?" selected":"")+'>'+esc(x.n)+'</option>').join("")+'</select>';
+      $("[data-t]",r).addEventListener("change",ev=>{ it.tipo=ev.target.value; it.fase=(TMAP[it.tipo]||TMAP.altro).f;
+        const fs=$("[data-f]",r); if(fs) fs.value=it.fase; });
+      $("[data-f]",r).addEventListener("change",ev=>{ it.fase=ev.target.value });
+      host.appendChild(r);
+    });
+  };
+  draw();
+  modal({title:"Metti in ordine il fascicolo",wide:true,body:b,ok:"Classifica "+items.length+" documenti",
+    onOk:async()=>{
+      let ok=0;
+      for(const it of items){ if(await patch(ppath("files/"+it.f.id),{tipo:it.tipo,fase:it.fase})) ok++ }
+      await loadProjectData(S.pid); render();
+      toast(ok+" documenti classificati"); return true;
+    }});
+}
+
+/* ---- caricamento ---- */
+function uploadModal(list,p,preset){
+  if(!canWrite()){toast("Non hai i permessi per caricare file",true);return}
+  if(!list||!list.length) return;
+  preset=preset||{};
+  const fase0=preset.fase||(S.fase&&FMAP[S.fase]?S.fase
+    :(TMAP[guessTipo({name:list[0].name})]||TMAP.altro).f);
+  const items=list.map(f=>({file:f,name:f.name,desc:"",
+    tipo:preset.tipo||guessTipo({name:f.name}),fase:fase0}));
+  const b=el("div");
+  b.innerHTML='<div class="f2">'+
+      sel("uf_fase","Fase dell'operazione",fase0,FASI.map(x=>[x.k,x.n]))+
+      '<div class="field"><label>Documenti</label><input class="inp" disabled value="'+list.length+
+      (list.length===1?' file selezionato':' file selezionati')+'"></div>'+
+    '</div>'+
+    '<p class="dim" style="font-size:11.5px;margin:-4px 0 14px">Il tipo è proposto dal nome del file: correggilo se serve. '+
+      'Niente cartelle da scegliere.</p>'+
+    '<div class="uplist" id="uf_list"></div>';
+  const drawList=()=>{
+    const host=$("#uf_list",b); host.innerHTML="";
+    items.forEach(it=>{
+      const row=el("div","uprow3");
+      const fx=extOf(it.file.name);
+      row.innerHTML='<span class="ux" style="color:'+extColor(fx)+'">'+esc((fx||"?").toUpperCase())+'</span>'+
+        '<div class="namewrap"><input class="inp" data-nocase value="'+esc(fx?it.name.replace(new RegExp("\\."+fx+"$","i"),""):it.name)+
+        '" placeholder="nome del file">'+(fx?'<span class="extlock">.'+esc(fx)+'</span>':'')+'</div>'+
+        '<select class="inp" data-tp>'+TIPI.map(t=>'<option value="'+t.k+'"'+(t.k===it.tipo?" selected":"")+'>'+esc(t.n)+'</option>').join("")+'</select>'+
+        '<input class="inp" data-ds value="'+esc(it.desc)+'" placeholder="breve descrizione">'+
+        '<span class="us">'+sizeStr(it.file.size)+'</span>';
+      $(".namewrap input",row).addEventListener("input",ev=>it.name=withExt(ev.target.value,fx));
+      $("[data-tp]",row).addEventListener("change",ev=>it.tipo=ev.target.value);
+      $("[data-ds]",row).addEventListener("input",ev=>it.desc=ev.target.value);
+      host.appendChild(row);
+    });
+  };
+  drawList();
+  modal({title:"Carica documenti",wide:true,body:b,ok:"Carica "+list.length+" file",
+    onOk:async(body)=>{
+      const fase=$("#uf_fase",body).value;
+      items.forEach(it=>it.fase=fase);
+      S.fase=fase;
+      uploadFiles(items,p,{fase:fase,batch:uid("bt")});
+      return true;
+    }});
+}
+async function uploadFiles(items,p,opts){
+  opts=opts||{};
+  if(!canWrite()){toast("Non hai i permessi per caricare file",true);return}
+  const batch=opts.batch||uid("bt");
+  const at=new Date().toISOString();
+  let ok=0;
+  toast("Carico "+items.length+" file…");
+  for(const it of items){
+    let file=it.file||it;
+    if(/^image\//.test(file.type)) file=await shrinkImage(file,1800,0.82);
+    const ex=extOf(file.name);
+    const nm=withExt((it.name||file.name||"").trim()||file.name,ex);
+    const type=ASSET_TYPES[ex];
+    const id=uid("fl");
+    const fase=it.fase||opts.fase||"altro";
+    const tipo=it.tipo||guessTipo({name:nm});
+    const base={name:nm,ext:ex,desc:(it.desc||"").trim(),size:file.size,
+      folder:opts.folder||faseFolder(fase),fase:fase,tipo:tipo,at:at,
+      by:S.me.id,batch:batch,batchNote:opts.note||""};
+    try{
+      if(type&&S.assets){
+        const r=await S.assets.upload(file,{type:type});
+        await put(ppath("files/"+id),Object.assign({},base,{size:r.sizeBytes||file.size,assetId:r.id,mime:type}));
+      }else{
+        if(file.size>9000000){ toast(nm+": troppo grande (massimo 9 MB per file)",true); continue }
+        const buf=await file.arrayBuffer();
+        let bin=""; const u8=new Uint8Array(buf);
+        for(let i=0;i<u8.length;i+=8192) bin+=String.fromCharCode.apply(null,u8.subarray(i,i+8192));
+        const b64=btoa(bin);
+        const n=Math.ceil(b64.length/CHUNK);
+        for(let i=0;i<n;i++) await put(ppath("blobs/"+id+"_"+i),{d:b64.slice(i*CHUNK,(i+1)*CHUNK)});
+        await put(ppath("files/"+id),Object.assign({},base,{chunks:n}));
+      }
+      ok++;
+    }catch(e){ toast(nm+": caricamento non riuscito"+(e&&e.code?" ("+e.code+")":""),true) }
+  }
+  if(ok) await patch("projects/"+p.id,{lastDocAt:at,lastDocBy:S.me.id,
+    lastDocName:items[0]?String(items[0].name||items[0].file.name).slice(0,60):""});
+  await loadProjects(); await loadProjectData(S.pid); render();
+  toast(ok+(ok===1?" documento caricato":" documenti caricati"));
+}
+
+/* ---- scheda del documento ---- */
+function fileEditModal(f,p){
+  const b=el("div");
+  const fx=fileExt(f);
+  b.innerHTML='<div class="field"><label for="fe_name">Nome del file</label>'+
+      '<div class="namewrap"><input class="inp" id="fe_name" data-nocase value="'+esc(baseName(f))+'">'+
+      (fx?'<span class="extlock">.'+esc(fx)+'</span>':'')+'</div></div>'+
+    fld("fe_desc","Descrizione","text",f.desc||"","placeholder=\"a cosa serve questo documento\"")+
+    '<div class="f2">'+
+      sel("fe_tipo","Tipo di documento",tipoOf(f),TIPI.map(t=>[t.k,t.n]))+
+      sel("fe_fase","Fase",faseOf(f),FASI.map(x=>[x.k,x.n]))+
+    '</div>';
+  const ts=$("#fe_tipo",b);
+  ts.addEventListener("change",()=>{ const fs=$("#fe_fase",b); if(fs) fs.value=(TMAP[ts.value]||TMAP.altro).f });
+  modal({title:"Scheda del documento",body:b,ok:"Salva",
+    danger:canWrite()?"Elimina":null,
+    onDelete:(body,close)=>{
+      confirmBox("Elimina documento","Eliminare «"+f.name+"»? L'operazione non è reversibile.",
+        "Elimina definitivamente",async()=>{ close(); await deleteFile(f) });
+      return false;
+    },
+    onOk:async(body)=>{
+      const nm=withExt($("#fe_name",body).value.trim(),fx);
+      if(!nm||nm==="."+fx){toast("Il nome non può essere vuoto",true);return false}
+      const fase=$("#fe_fase",body).value;
+      if(!await patch(ppath("files/"+f.id),{name:nm,ext:fx,desc:$("#fe_desc",body).value.trim(),
+        tipo:$("#fe_tipo",body).value,fase:fase,folder:f.folder||faseFolder(fase)})) return false;
+      await loadProjectData(S.pid); render(); toast("Documento aggiornato"); return true;
+    }});
+}
+
+/* ---- riga e scheda con il tipo ---- */
+function fileRow(f,p,showFase){
+  const ex=fileExt(f);
+  const tr=el("tr");
+  tr.innerHTML='<td class="hd"><span class="fx" style="color:'+extColor(ex)+'">'+esc((ex||"?").toUpperCase())+'</span>'+
+      '<b>'+esc(f.name)+'</b>'+(isNewDoc(f)?'<span class="chip acc" style="margin-left:6px">nuovo</span>':'')+'</td>'+
+    '<td data-l="Tipo"><span class="tchip'+(isAuto(f)?" auto":"")+'">'+esc(tipoShort(tipoOf(f)))+'</span></td>'+
+    '<td data-l="Descrizione" class="muted">'+esc(f.desc||"—")+'</td>'+
+    (showFase?'<td data-l="Fase" class="muted">'+esc(faseName(faseOf(f)))+'</td>':'')+
+    '<td data-l="Dimensione" class="mono" style="font-size:11.5px">'+sizeStr(f.size)+'</td>'+
+    '<td data-l="Caricato" class="mono" style="font-size:11.5px">'+fmtD(String(f.at||"").slice(0,10))+'</td>'+
+    '<td class="r act-cell"><span class="act row" style="justify-content:flex-end;gap:4px">'+
+      (canPreview(f)?'<button class="btn btn-xs" data-open>Anteprima</button>':'')+
+      '<button class="btn btn-xs" data-dl title="Scarica">'+IC.dl+'</button>'+
+      (canWrite()?'<button class="btn btn-xs" data-ed title="Scheda">'+IC.pen+'</button>'+
+        '<button class="btn btn-xs btn-danger" data-rm title="Elimina">'+IC.trash+'</button>':'')+'</span></td>';
+  $("[data-dl]",tr).addEventListener("click",()=>downloadFile(f));
+  const op=$("[data-open]",tr); if(op) op.addEventListener("click",()=>previewFile(f));
+  const ed=$("[data-ed]",tr); if(ed) ed.addEventListener("click",()=>fileEditModal(f,p||P()));
+  const rm=$("[data-rm]",tr);
+  if(rm) rm.addEventListener("click",()=>confirmBox("Elimina documento",
+    "Eliminare «"+f.name+"»? L'operazione non è reversibile.","Elimina definitivamente",
+    async()=>{ await deleteFile(f) }));
+  tr.addEventListener("pointerenter",ev=>tipShow(fileTip(f),ev));
+  tr.addEventListener("pointermove",ev=>tipMove(ev));
+  tr.addEventListener("pointerleave",tipHide);
+  return tr;
+}
+function fileTip(f){
+  return '<b>'+esc(f.name)+'</b>'+
+    '<div class="r"><span>Tipo</span><b>'+esc(tipoName(tipoOf(f)))+'</b></div>'+
+    '<div class="r"><span>Fase</span><b>'+esc(faseName(faseOf(f)))+'</b></div>'+
+    (f.desc?'<div class="r"><span>Descrizione</span><b>'+esc(f.desc)+'</b></div>':'')+
+    '<div class="r"><span>Dimensione</span><b>'+sizeStr(f.size)+'</b></div>'+
+    '<div class="r"><span>Caricato</span><b>'+fmtD(String(f.at||"").slice(0,10))+'</b></div>'+
+    '<div class="r"><span>Da</span><b>'+esc(uploaderName(f))+'</b></div>';
+}
+
+/* ---- vista Documenti ---- */
+function viewDocs(sc,p){
+  const files=S.files.filter(f=>canFolder(f.folder));
+  if(!S.fase||(!FMAP[S.fase]&&S.fase!=="__all"&&S.fase!=="__cls")) S.fase=lsGet("repjt.fase")||"acquisto";
+  if(!S.docView) S.docView=lsGet("repjt.docview")||"grid";
+  if(S.docQ==null) S.docQ="";
+  const q=String(S.docQ||"").trim().toLowerCase();
+  const match=f=>!q||String(f.name||"").toLowerCase().indexOf(q)>=0
+    ||String(f.desc||"").toLowerCase().indexOf(q)>=0
+    ||tipoName(tipoOf(f)).toLowerCase().indexOf(q)>=0;
+  const toCls=files.filter(isAuto);
+  const nNew=files.filter(isNewDoc).length;
+  const totTot=FASI.reduce((a,f)=>a+(CHECK[f.k]||[]).length,0);
+  const totMiss=FASI.reduce((a,f)=>a+missingOf(p,files,f.k).length,0);
+  const pct=totTot?Math.round((totTot-totMiss)/totTot*100):100;
+
+  const page=el("div","page");
+  page.innerHTML='<div class="page-head"><div><h1>Documenti</h1>'+
+    '<div class="sub">'+files.length+' documenti · fascicolo completo al <b>'+pct+'%</b> · '+
+      sizeStr(files.reduce((a,x)=>a+N(x.size),0))+' di archivio'+
+      (nNew?' · <b style="color:var(--accent)">'+nNew+' nuovi</b>':'')+'</div></div><div class="sp"></div>'+
+    (canWrite()?'<div class="row">'+
+      (toCls.length?'<button class="btn btn-sm" id="d_cls" style="color:var(--accent);border-color:var(--accent)">'+
+        toCls.length+' da classificare</button>':'')+
+      '<button class="btn btn-pri btn-sm" id="d_up">'+IC.up+'Carica</button></div>':'')+'</div>'+
+    '<div class="fold"><div class="fold-side" id="fs"></div><div class="fold-main">'+
+      '<div class="dbar">'+
+        '<div class="srch"><input class="inp" id="d_q" data-nocase placeholder="Cerca per nome, descrizione o tipo…" value="'+esc(S.docQ)+'"></div>'+
+        '<div class="vtog"><button data-v="grid"'+(S.docView==="grid"?' class="on"':'')+'>Griglia</button>'+
+        '<button data-v="list"'+(S.docView==="list"?' class="on"':'')+'>Elenco</button></div>'+
+      '</div>'+
+      '<div id="fg"></div></div></div>';
+  sc.innerHTML=""; sc.appendChild(page);
+
+  /* ---- colonna delle fasi ---- */
+  const fs=$("#fs",page);
+  const allB=el("button","fold-i"+(S.fase==="__all"?" on":""));
+  allB.innerHTML=IC.folder+'<span class="fn">Tutto il fascicolo</span><span class="c">'+files.length+'</span>';
+  allB.addEventListener("click",()=>{S.fase="__all";render()});
+  fs.appendChild(allB);
+  fs.appendChild(el("div","fsep"));
+  FASI.forEach(f=>{
+    const st=faseStats(p,files,f.k);
+    const b=el("button","fasei"+(f.k===S.fase?" on":""));
+    b.innerHTML='<span class="fh"><span class="fn">'+esc(f.n)+'</span>'+
+      (files.some(x=>faseOf(x)===f.k&&isNewDoc(x))?'<span class="dot-new"></span>':'')+
+      '<span class="c">'+st.n+'</span></span>'+
+      (st.tot?'<span class="bar'+(st.pct>=100?" ok":(st.pct>=50?"":" w"))+'"><i style="width:'+Math.max(st.pct,3)+'%"></i></span>'+
+       '<span class="fl">'+(st.miss?st.miss+(st.miss===1?" documento manca":" documenti mancano"):"completa")+'</span>':
+       '<span class="fl">'+esc(f.d)+'</span>');
+    b.addEventListener("click",()=>{S.fase=f.k;lsSet("repjt.fase",f.k);render()});
+    fs.appendChild(b);
+  });
+  if(toCls.length){
+    fs.appendChild(el("div","fsep"));
+    const c=el("button","fold-i"+(S.fase==="__cls"?" on":""));
+    c.innerHTML=IC.tag+'<span class="fn">Da classificare</span><span class="c">'+toCls.length+'</span>';
+    c.addEventListener("click",()=>{S.fase="__cls";render()});
+    fs.appendChild(c);
+  }
+
+  /* ---- contenuto ---- */
+  const fg=$("#fg",page);
+  const isAll=S.fase==="__all"||!!q, isCls=S.fase==="__cls";
+  const base=isCls?toCls:(isAll?files:files.filter(f=>faseOf(f)===S.fase));
+  const list=base.filter(match).slice().sort((a,b)=>String(b.at||"").localeCompare(String(a.at||"")));
+
+  let head="";
+  if(isCls){
+    head='<div class="fhead"><div><h3>Da classificare</h3>'+
+      '<div class="sub">Questi documenti hanno un tipo riconosciuto automaticamente dal nome. Confermalo o correggilo.</div></div>'+
+      (canWrite()?'<div class="sp"></div><button class="btn btn-pri btn-sm" id="h_cls">Classifica tutti</button>':'')+'</div>';
+  } else if(isAll){
+    head='<div class="fhead"><div><h3>'+(q?'Risultati per «'+esc(S.docQ)+'»':'Tutto il fascicolo')+'</h3>'+
+      '<div class="sub">'+list.length+' documenti'+(q?'':' · '+totMiss+' documenti tipici ancora da caricare')+'</div></div></div>';
+  } else {
+    const f=FMAP[S.fase], st=faseStats(p,files,S.fase);
+    head='<div class="fhead"><div><h3>'+esc(f.n)+'</h3>'+
+      '<div class="sub">'+esc(f.d)+' · '+st.n+(st.n===1?' documento':' documenti')+
+      (st.tot?' · checklist '+st.done+'/'+st.tot:'')+'</div></div>'+
+      (canWrite()?'<div class="sp"></div><button class="btn btn-sm" id="h_up">'+IC.up+'Carica in '+esc(f.n)+'</button>':'')+'</div>';
+  }
+  fg.innerHTML=head;
+
+  const groups=[];
+  if(isAll||isCls){
+    FASI.forEach(f=>{ const g=list.filter(x=>faseOf(x)===f.k); if(g.length) groups.push({t:f.n,items:g}) });
+  } else {
+    const order=tipiOfFase(S.fase);
+    const seen={};
+    order.forEach(tk=>{ const g=list.filter(x=>tipoOf(x)===tk); if(g.length){groups.push({t:tipoName(tk),items:g});seen[tk]=1} });
+    list.forEach(x=>{ const tk=tipoOf(x); if(!seen[tk]){ seen[tk]=1; groups.push({t:tipoName(tk),items:list.filter(y=>tipoOf(y)===tk)}) } });
+  }
+  if(!list.length){
+    fg.appendChild(el("div","empty",q?"Nessun documento corrisponde alla ricerca."
+      :(isCls?"Tutti i documenti sono classificati.":"Nessun documento in questa fase.")));
+  }
+  const freshIds=files.filter(isNewDoc).map(f=>f.id);
+  const fresh={}; freshIds.forEach(id=>fresh[id]=1);
+  groups.forEach(g=>{
+    const w=el("div","dgrp");
+    w.innerHTML='<h4>'+esc(g.t)+' <em>'+g.items.length+'</em></h4>';
+    if(S.docView==="list"){
+      const t=el("div","tbl-wrap");
+      t.innerHTML='<table class="tbl resp dlist"><thead><tr><th>Nome</th><th>Tipo</th><th>Descrizione</th>'+
+        ((isAll||isCls)?'<th>Fase</th>':'')+'<th>Dimensione</th><th>Caricato</th><th></th></tr></thead><tbody></tbody></table>';
+      const tb=$("tbody",t);
+      g.items.forEach(f=>tb.appendChild(fileRow(f,p,isAll||isCls)));
+      w.appendChild(t);
+    } else {
+      const grid=el("div","fgrid");
+      g.items.forEach(f=>{
+        const c=fileCard(f,p);
+        if(fresh[f.id]){ c.classList.add("isnew"); $(".thumb",c).appendChild(el("span","newbadge","NUOVO")) }
+        const meta=$(".meta",c);
+        if(isAll||isCls){ const tc=el("div","bn");
+          tc.innerHTML='<span class="tchip'+(isAuto(f)?" auto":"")+'">'+esc(tipoShort(tipoOf(f)))+'</span>';
+          meta.insertBefore(tc,meta.firstChild) }
+        grid.appendChild(c);
+      });
+      w.appendChild(grid);
+      hydrateThumbs(w,g.items);
+    }
+    fg.appendChild(w);
+  });
+
+  /* ---- cosa manca ---- */
+  if(!isAll&&!isCls){
+    const miss=missingOf(p,files,S.fase);
+    const skipped=(CHECK[S.fase]||[]).filter(t=>isSkipped(p,S.fase,t));
+    if(miss.length||skipped.length){
+      const w=el("div","dgrp miss");
+      w.innerHTML='<h4>'+(miss.length?'Mancano <em>'+miss.length+'</em>':'Checklist completa')+'</h4>';
+      miss.forEach(tk=>{
+        const r=el("div","missrow");
+        r.innerHTML='<span class="mi">+</span><div class="mn"><b>'+esc(tipoName(tk))+'</b>'+
+          '<span>non ancora caricato</span></div>'+
+          (canWrite()?'<button class="btn btn-xs" data-up>Carica</button>'+
+            '<button class="btn btn-xs" data-skip>Non serve</button>':'');
+        const ub=$("[data-up]",r);
+        if(ub) ub.addEventListener("click",()=>{ S.upPreset={fase:S.fase,tipo:tk}; const fi=$("#fi",page); if(fi) fi.click() });
+        const sb=$("[data-skip]",r);
+        if(sb) sb.addEventListener("click",async()=>{
+          const l=skipList(p).slice(); l.push(S.fase+":"+tk);
+          p.docSkip=l; if(await patch("projects/"+p.id,{docSkip:l})){ render(); toast("Segnato come non necessario") }
+        });
+        w.appendChild(r);
+      });
+      skipped.forEach(tk=>{
+        const r=el("div","missrow off");
+        r.innerHTML='<span class="mi">—</span><div class="mn"><b>'+esc(tipoName(tk))+'</b><span>segnato: non serve</span></div>'+
+          (canWrite()?'<button class="btn btn-xs" data-un>Rimetti</button>':'');
+        const ub=$("[data-un]",r);
+        if(ub) ub.addEventListener("click",async()=>{
+          const l=skipList(p).filter(x=>x!==S.fase+":"+tk);
+          p.docSkip=l; if(await patch("projects/"+p.id,{docSkip:l})){ render(); toast("Rimesso in checklist") }
+        });
+        w.appendChild(r);
+      });
+      fg.appendChild(w);
+    }
+  }
+
+  /* ---- zona di caricamento ---- */
+  if(canWrite()){
+    const dz=el("div","drop"); dz.id="drop";
+    dz.innerHTML='<div style="font-weight:700;color:var(--ink-2);font-size:13px">Trascina qui i documenti</div>'+
+      '<div style="font-size:12px;margin-top:3px">oppure <b id="pick" style="cursor:pointer;text-decoration:underline">scegli dal dispositivo</b>'+
+      (FMAP[S.fase]?' · finiscono in <b>'+esc(FMAP[S.fase].n)+'</b>':'')+'</div>'+
+      '<input type="file" id="fi" multiple class="hide">';
+    dz.style.marginTop="16px";
+    fg.appendChild(dz);
+    const fi=$("#fi",dz);
+    $("#pick",dz).addEventListener("click",()=>{ S.upPreset=null; fi.click() });
+    fi.addEventListener("change",()=>{ if(fi.files&&fi.files.length){
+      uploadModal(Array.from(fi.files),p,S.upPreset||{}); S.upPreset=null; fi.value="" } });
+    ["dragenter","dragover"].forEach(e=>dz.addEventListener(e,ev=>{ev.preventDefault();dz.classList.add("over")}));
+    ["dragleave","drop"].forEach(e=>dz.addEventListener(e,ev=>{ev.preventDefault();dz.classList.remove("over")}));
+    dz.addEventListener("drop",ev=>{ const fl=ev.dataTransfer&&ev.dataTransfer.files;
+      if(fl&&fl.length) uploadModal(Array.from(fl),p,{}) });
+    const up=$("#d_up",page); if(up) up.addEventListener("click",()=>{S.upPreset=null;fi.click()});
+    const hu=$("#h_up",fg); if(hu) hu.addEventListener("click",()=>{S.upPreset=null;fi.click()});
+  }
+  markDocsSeen(p,freshIds);
+
+  const cls=$("#d_cls",page); if(cls) cls.addEventListener("click",()=>classifyModal(p,toCls));
+  const cls2=$("#h_cls",fg); if(cls2) cls2.addEventListener("click",()=>classifyModal(p,toCls));
+  $$("[data-v]",page).forEach(x=>x.addEventListener("click",()=>{
+    S.docView=x.dataset.v; lsSet("repjt.docview",S.docView); render() }));
+  const qi=$("#d_q",page);
+  if(qi){
+    let tmr=null;
+    qi.addEventListener("input",()=>{ clearTimeout(tmr); tmr=setTimeout(()=>{
+      S.docQ=qi.value; render();
+      const n2=$("#d_q"); if(n2){ n2.focus(); n2.setSelectionRange(n2.value.length,n2.value.length) }
+    },260) });
+  }
+}
+
+/* ---- stile del fascicolo ---- */
+(function(){
+  const st=document.createElement("style");
+  st.textContent=
+  ".fasei{display:block;width:100%;text-align:left;padding:9px 10px;border:0;background:transparent;border-radius:var(--r-s);color:var(--ink-2);margin-bottom:2px}"+
+  ".fasei:hover{background:var(--surface-3);color:var(--ink)}"+
+  ".fasei.on{background:var(--surface);color:var(--ink);box-shadow:var(--shadow-1)}"+
+  ".fasei .fh{display:flex;align-items:center;gap:7px}"+
+  ".fasei .fn{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"+
+  ".fasei.on .fn{font-weight:700}"+
+  ".fasei .c{margin-left:auto;font-size:10.5px;font-family:var(--fm);color:var(--ink-3)}"+
+  ".fasei .bar{display:block;height:4px;border-radius:3px;background:var(--surface-3);overflow:hidden;margin:6px 0 4px}"+
+  ".fasei.on .bar{background:var(--line)}"+
+  ".fasei .bar i{display:block;height:100%;background:var(--warn)}"+
+  ".fasei .bar.w i{background:var(--bad)}"+
+  ".fasei .bar.ok i{background:var(--good)}"+
+  ".fasei .fl{display:block;font-size:10.5px;color:var(--ink-4);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"+
+  ".fhead{display:flex;align-items:flex-start;gap:12px;flex-wrap:wrap;margin:2px 0 16px}"+
+  ".fhead h3{font-size:17px}.fhead .sub{font-size:12px;color:var(--ink-3);margin-top:3px}.fhead .sp{flex:1}"+
+  ".dgrp{margin-bottom:22px}"+
+  ".dgrp>h4{font-size:11px;letter-spacing:.11em;text-transform:uppercase;color:var(--ink-3);margin:0 0 9px;display:flex;align-items:center;gap:8px}"+
+  ".dgrp>h4 em{font-style:normal;font-family:var(--fm);font-size:10.5px;color:var(--ink-4)}"+
+  ".dgrp.miss>h4{color:var(--bad)}"+
+  ".tchip{display:inline-block;padding:2px 7px;border-radius:6px;font-size:10px;font-weight:700;letter-spacing:.03em;"+
+    "text-transform:uppercase;background:var(--surface-3);color:var(--ink-2);border:1px solid var(--line)}"+
+  ".tchip.auto{border-style:dashed;color:var(--ink-3)}"+
+  ".missrow{display:flex;align-items:center;gap:10px;padding:8px 11px;border:1px dashed var(--line);border-radius:var(--r-s);margin-bottom:6px}"+
+  ".missrow .mi{width:26px;height:30px;border:1px solid var(--line);border-radius:5px;display:flex;align-items:center;"+
+    "justify-content:center;color:var(--ink-4);flex:none;font-weight:700}"+
+  ".missrow .mn{min-width:0;flex:1}.missrow .mn b{display:block;font-size:13px;color:var(--ink-2)}"+
+  ".missrow .mn span{display:block;font-size:11px;color:var(--ink-4)}"+
+  ".missrow.off{opacity:.55}"+
+  ".uprow3{display:grid;grid-template-columns:38px minmax(130px,1.2fr) minmax(130px,1fr) minmax(130px,1fr) 62px;"+
+    "gap:8px;align-items:center;padding:7px 0;border-bottom:1px solid var(--line-2)}"+
+  ".uprow3 .us{font-family:var(--fm);font-size:10.5px;color:var(--ink-4);text-align:right}"+
+  ".clsrow{display:grid;grid-template-columns:40px minmax(150px,1.4fr) minmax(140px,1fr) minmax(120px,.8fr);"+
+    "gap:9px;align-items:center;padding:8px 0;border-bottom:1px solid var(--line-2)}"+
+  ".clsrow .cn{min-width:0}.clsrow .cn b{display:block;font-size:12.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"+
+  ".clsrow .cn span{display:block;font-size:11px;color:var(--ink-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}"+
+  ".clsrow .inp,.uprow3 .inp{padding:6px 8px;font-size:12px}"+
+  "@media(max-width:780px){.uprow3,.clsrow{grid-template-columns:1fr;gap:5px}.uprow3 .us{text-align:left}}";
+  document.head.appendChild(st);
+})();
+
+const APP_VER="v26 · 20.11.2026";
 
 /* ========================= INIT ========================= */
 const th=lsGet("repjt.theme"); document.documentElement.setAttribute("data-theme",th||"dark");
