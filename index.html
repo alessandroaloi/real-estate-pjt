@@ -11246,7 +11246,351 @@ function viewDocs(sc,p){
   document.head.appendChild(st);
 })();
 
-const APP_VER="v26 · 20.11.2026";
+/* ======================================================================
+   v27 — DATE DEI PAGAMENTI
+     1. la data salvata è quella vera, non più il lunedì della settimana
+     2. anni impossibili (1028, 1039…) rifiutati e segnalati
+     3. una data sballata non allunga più la timeline a 600 settimane
+     4. trascinando una barra si sposta la SUA data di N settimane
+        (prima si ricalcolava dall'inizio della timeline: un errore
+         su una voce si propagava a tutte le altre)
+   ====================================================================== */
+const DMIN="2015-01-01", DMAX="2100-12-31";
+function saneDate(s){ s=String(s||""); return /^\d{4}-\d{2}-\d{2}$/.test(s)&&s>=DMIN&&s<=DMAX }
+function badPlanDates(){ return (S.plan||[]).filter(x=>!saneDate(x.date)) }
+function weekLabel(s){ const d=pd(s); return d?("settimana del "+fmtD(iso(monday(d)))):"—" }
+
+/* la timeline ignora le date impossibili e non si allunga oltre il ragionevole */
+function payRange(tasks,p){
+  const R=ganttRange(tasks,p);
+  const lim=addD(R.start,-104*7);
+  let first=null,last=null;
+  (S.plan||[]).forEach(it=>{
+    if(!saneDate(it.date)) return;
+    const d=pd(it.date); if(!d||d<lim) return;
+    const e=addD(d,Math.max(1,N(it.weeks)||1)*7-1);
+    if(!first||d<first) first=d;
+    if(!last||e>last) last=e;
+  });
+  let start=R.start, weeks=R.weeks;
+  if(first&&monday(first)<start){ weeks+=weeksBetween(monday(first),start); start=monday(first) }
+  if(last){ const need=weeksBetween(start,last)+2; if(need>weeks) weeks=need }
+  return {start:start,weeks:clamp(weeks,6,520)};
+}
+
+/* trascinamento: sposta la data della voce di N settimane, giorno compreso */
+function bindPayDrag(host,R,W,p){
+  void W;
+  /* avviso sulle date impossibili, sopra la timeline */
+  const bad=badPlanDates();
+  if(bad.length&&host&&!$(".datefix",host)){
+    const n=el("div","notice datefix");
+    n.style.margin="0 0 10px";
+    n.innerHTML=IC.shield+'<div style="flex:1;min-width:180px">'+bad.length+
+      (bad.length===1?' voce ha una data impossibile':' voci hanno una data impossibile')+
+      ' ('+esc(String(bad[0].date||"—"))+(bad.length>1?' e altre':'')+'): la timeline parte da lì.</div>'+
+      (canWrite()?'<button class="btn btn-sm" type="button">Correggi</button>':'');
+    const bt=$("button",n); if(bt) bt.addEventListener("click",()=>fixDatesModal(p||P()));
+    host.insertBefore(n,host.firstChild);
+  }
+  if(!canWrite()) return;
+  $$(".pay-bar",host).forEach(bar=>{
+    const it=S.plan.find(x=>x.id===bar.dataset.pb); if(!it) return;
+    let on=false,sx=0,ox=0,moved=false,delta=0;
+    bar.addEventListener("pointerdown",ev=>{ if(ev.button!=null&&ev.button!==0)return;
+      on=true;sx=ev.clientX;ox=parseFloat(bar.style.left)||0;moved=false;delta=0;
+      bar.classList.add("drag");
+      bar.setPointerCapture&&bar.setPointerCapture(ev.pointerId);ev.preventDefault() });
+    bar.addEventListener("pointermove",ev=>{ if(!on)return;
+      const dx=ev.clientX-sx; if(Math.abs(dx)>3) moved=true;
+      delta=Math.round(dx/COL);
+      bar.dataset.dw=delta;
+      bar.style.left=Math.max(0,ox+delta*COL)+"px" });
+    bar.addEventListener("pointerup",async()=>{
+      if(!on)return; on=false;bar.classList.remove("drag");delete bar.dataset.dw;
+      if(!moved||!delta) return;
+      const cur=pd(it.date)||R.start;
+      const nd=iso(addD(cur,delta*7));
+      if(!saneDate(nd)){ toast("Data fuori intervallo",true); render(); return }
+      it.date=nd; await patch(ppath("plan/"+it.id),{date:nd});
+      render(); toast((it.label||"Pagamento")+" → "+fmtD(nd));
+    });
+    bar.addEventListener("pointercancel",()=>{on=false;bar.classList.remove("drag");delete bar.dataset.dw});
+    bar.addEventListener("dblclick",()=>planModal(it));
+  });
+}
+
+/* tooltip: data vera + settimana in cui cade */
+function payTip(it,bar,R,live,p){
+  let date=it.date, wk=Math.max(1,N(it.weeks)||1);
+  if(live&&bar){ const dw=N(bar.dataset.dw)||0; const c=pd(it.date); if(c) date=iso(addD(c,dw*7)) }
+  const who=((p&&p.partners)||[]).find(x=>x.id===it.paidBy);
+  const c2=it.status==="pagato"?"#3C7A57":it.status==="confermato"?"#C4712B":"#6E7D8C";
+  const fine=iso(addD(pd(date)||new Date(),wk*7-1));
+  return '<div class="t"><i style="background:'+c2+'"></i>'+esc(it.label||it.supplier||"Pagamento")+'</div>'+
+    (it.recId?'<div class="r"><span>Serie mensile</span><span>rata '+(N(it.recIdx)||1)+' di '+(N(it.recTot)||1)+'</span></div>':'')+
+    (it.supplier?tipRow("Fornitore",it.supplier):"")+
+    tipRow(isIn(it)?"Entrata":"Importo",VSG(it.amount,it),true)+
+    (it.noVat?tipRow("IVA","non soggetto · sempre imponibile"):"")+
+    '<div class="sep"></div>'+
+    tipRow("Data",fmtDL(date))+
+    tipRow("Cade nella",weekLabel(date))+
+    (wk>1?tipRow("Fine",fmtDL(fine)):"")+
+    '<div class="r"><span>Stato</span><span>'+esc(pstatL(it.status,it))+'</span></div>'+
+    (isIn(it)?tipSoci(p,it.amount,it.paidBy,"Quota per socio",it)
+             :tipSoci(p,it.amount,it.paidBy,who?("A carico di "+who.name):"Quota per socio",it))+
+    (it.note?'<div class="sep"></div><div class="r"><span style="white-space:normal;max-width:240px;line-height:1.45">'+
+      esc(it.note)+'</span><span></span></div>':'')+
+    (canWrite()?'<div class="sep"></div><div class="r" style="color:var(--ink-4)"><span>Trascina per spostare · doppio clic per modificare</span><span></span></div>':'');
+}
+function planTip(it,p){
+  const who=((p&&p.partners)||[]).find(x=>x.id===it.paidBy);
+  const c=it.status==="pagato"?"#3C7A57":it.status==="confermato"?"#C4712B":"#6E7D8C";
+  const wk=Math.max(1,N(it.weeks)||1);
+  const tot=outSum(S.plan);
+  const peso=(tot&&!isIn(it))?N(it.amount)*vatKi(it)/tot*100:0;
+  return '<div class="t"><i style="background:'+c+'"></i>'+esc(it.label||it.supplier||"Pagamento")+'</div>'+
+    (it.recId?'<div class="r"><span>Serie mensile</span><span>rata '+(N(it.recIdx)||1)+' di '+(N(it.recTot)||1)+'</span></div>':'')+
+    (it.supplier?tipRow("Fornitore",it.supplier):"")+
+    (isIn(it)?"":tipRow("Voce di costo",PLCAT[it.cat]||it.cat||"—"))+
+    tipRow(isIn(it)?"Entrata":"Importo",VSG(it.amount,it),true)+
+    (it.noVat?tipRow("IVA","non soggetto · sempre imponibile"):"")+
+    (isIn(it)?"":tipRow("Peso sulle uscite",pct(peso,1)))+
+    '<div class="sep"></div>'+
+    tipRow("Data del pagamento",fmtDL(it.date))+
+    tipRow("Cade nella",weekLabel(it.date))+
+    (wk>1?tipRow("Durata",wk+" settimane"):"")+
+    '<div class="r"><span>Stato</span><span>'+esc(pstatL(it.status,it))+'</span></div>'+
+    (it.note?'<div class="sep"></div><div class="r"><span style="white-space:normal;max-width:240px;line-height:1.45">'+
+      esc(it.note)+'</span><span></span></div>':'');
+}
+
+/* correzione delle date impossibili già in archivio */
+function fixDatesModal(p){
+  const bad=badPlanDates();
+  if(!bad.length){ toast("Nessuna data da correggere"); return }
+  const base=iso(monday(new Date()));
+  const st=bad.map(it=>({it:it,date:base}));
+  const b=el("div");
+  b.innerHTML='<p class="muted" style="font-size:12.5px;margin-bottom:12px">Queste voci hanno una data impossibile '+
+    '(di solito un anno digitato storto). Finché restano così la timeline parte da quell\'anno. '+
+    'Scegli la data giusta per ognuna.</p><div id="fx_l"></div>';
+  const host=$("#fx_l",b);
+  st.forEach((r,i)=>{
+    const row=el("div","fxrow");
+    row.innerHTML='<div class="fn"><b>'+esc(r.it.label||r.it.supplier||"Voce")+'</b>'+
+      '<span>era '+esc(String(r.it.date||"—"))+' · '+eur0(N(r.it.amount))+'</span></div>'+
+      '<input class="inp" type="date" data-i="'+i+'" value="'+esc(r.date)+'">';
+    $("input",row).addEventListener("change",ev=>{ r.date=ev.target.value });
+    host.appendChild(row);
+  });
+  modal({title:"Correggi le date sbagliate",wide:true,body:b,ok:"Correggi "+bad.length+" voci",
+    onOk:async()=>{
+      let ok=0;
+      for(const r of st){
+        if(!saneDate(r.date)){ toast("Data non valida su «"+(r.it.label||"voce")+"»",true); return false }
+        if(await patch(ppath("plan/"+r.it.id),{date:r.date})) ok++;
+      }
+      await loadProjectData(S.pid); render(); toast(ok+" date corrette"); return true;
+    }});
+}
+
+/* ---- modale della voce di cassa: data vera, con controllo dell'anno ---- */
+function planModal(it){
+  const p=P(); const isNew=!it;
+  const parts=(p.partners||[]).map(x=>[x.id,x.name+" ("+pct(N(x.quota),0)+")"]);
+  const sib=it&&it.recId?(S.plan||[]).filter(x=>x.recId===it.recId):[];
+  const st={dir:(it&&it.inflow)?"in":"out"};
+  const d0=(it&&saneDate(it.date))?it.date:iso(new Date());
+  const b=el("div");
+  b.innerHTML=
+    '<div class="seg2" id="q_dir" style="margin-bottom:14px">'+
+      '<button type="button" data-d="out"'+(st.dir==="out"?' class="on"':'')+'>Uscita</button>'+
+      '<button type="button" data-d="in"'+(st.dir==="in"?' class="on inflow"':'')+'>Entrata (mutuo, incasso)</button>'+
+    '</div>'+
+    (it&&!saneDate(it.date)?'<div class="notice warn" style="margin-bottom:14px">'+IC.shield+
+      '<div>Questa voce aveva la data <b>'+esc(String(it.date||"—"))+'</b>, impossibile: correggila qui sotto.</div></div>':'')+
+    (it&&it.recId?'<div class="notice" style="margin-bottom:14px">'+IC.ref+
+      '<div>Rata <b>'+(N(it.recIdx)||1)+' di '+Math.max(sib.length,N(it.recTot)||1)+'</b> di una serie mensile · '+sib.length+' rate presenti nel piano.'+(sib.length<(N(it.recTot)||1)?' <b style=\"color:var(--warn)\">Ne mancano '+((N(it.recTot)||1)-sib.length)+': correggi «Per quanti mesi» qui sotto e salva.</b>':'')+'</div></div>':'')+
+    '<div class="f2">'+fld("q_lab","Voce","text",it?it.label:"","placeholder=\"es. 2° SAL impresa\"")+
+      fld("q_sup","Fornitore","text",it?it.supplier:"")+'</div>'+
+    '<div class="f3">'+fld("q_amt","Importo €","number",it?it.amount:"",'step="100"')+
+      fld("q_date","Data del pagamento","date",d0,'min="'+DMIN+'" max="'+DMAX+'"')+
+      fld("q_wk","Durata (settimane)","number",it?(N(it.weeks)||1):1,'min="1" max="26"')+'</div>'+
+    '<p class="dim" id="q_dhint" style="font-size:11.5px;margin:-6px 0 12px"></p>'+
+    '<div class="f2">'+sel("q_st","Stato",it?it.status:"previsto",PSTAT)+
+      (parts.length?sel("q_by","A carico di / pagato da",it?it.paidBy:"",[["","Tutti i soci su quota"]].concat(parts))
+        :'<div class="field"><label>A carico di</label><input class="inp" disabled value="Nessun socio configurato"></div>')+'</div>'+
+    sel("q_cat","Voce di costo",it?it.cat:"lavori",[["lavori","Lavori / cantiere"],["progetto","Progetto e permessi"],
+      ["acquisto","Acquisto immobile"],["agenzia","Agenzia / commerciale"],["finanziari","Oneri finanziari"],["altro","Altro"]])+
+    fld("q_note","Note","textarea",it?it.note:"")+
+    '<label class="perm" style="margin-top:4px"><input type="checkbox" id="q_novat" data-nocase'+((it&&it.noVat)?" checked":"")+'>'+
+      '<span class="t">Voce non soggetta a IVA'+
+      '<span class="dim" style="display:block;font-weight:500">Oneri di urbanizzazione, bolli, imposte: resta a questo importo anche con lo switch «+ IVA» attivo.</span></span></label>'+
+    '<label class="perm" style="margin-top:6px"><input type="checkbox" id="q_rec" data-nocase'+((it&&it.recId)?" checked":"")+'>'+
+      '<span class="t">Pagamento mensile ricorrente<span class="dim" style="display:block;font-weight:500">'+
+      'Rata del finanziamento, canoni, utenze: una rata al mese, tutte sulla stessa riga della timeline. '+
+      'Cambiando il numero di mesi le rate vengono aggiunte o tolte.</span></span></label>'+
+      '<div id="q_recbox" class="'+((it&&it.recId)?"":"hide")+'" style="margin-top:6px">'+
+      '<div class="f2">'+fld("q_recn","Per quanti mesi","number",(it&&it.recId)?Math.max(1,sib.length):12,'min="1" max="120"')+
+        '<div class="field"><label>Totale della serie</label><input class="inp" id="q_rectot" disabled value="—"></div>'+
+      '</div></div>'+
+    (it&&it.recId?'<label class="perm" style="margin-top:6px"><input type="checkbox" id="q_all" data-nocase>'+
+      '<span class="t">Applica a questa rata e a tutte le successive'+
+      '<span class="dim" style="display:block;font-weight:500">Le date restano quelle di ciascuna rata; cambiano importo, voce, stato e note.</span></span></label>':'')+
+    (it&&it.status!=="pagato"?'<label class="perm" id="q_mkw" style="margin-top:4px"><input type="checkbox" id="q_mk">'+
+      '<span class="t">Segna come pagato e registralo nei pagamenti effettuati</span></label>':'');
+
+  const hint=()=>{
+    const h=$("#q_dhint",b), v=$("#q_date",b).value;
+    if(!h) return;
+    if(!saneDate(v)){ h.innerHTML='<b style="color:var(--bad)">Data non valida</b>: controlla soprattutto l\'anno.'; return }
+    h.innerHTML='Cade nella <b>'+esc(weekLabel(v))+'</b>: nella timeline la barra si posiziona lì.';
+  };
+  const refreshRec=()=>{
+    const box=$("#q_recbox",b), ck=$("#q_rec",b);
+    if(!box||!ck) return;
+    box.classList.toggle("hide",!ck.checked);
+    const n=clamp(N($("#q_recn",b).value)||12,1,120);
+    const tot=$("#q_rectot",b);
+    if(tot) tot.value=ck.checked?(n+" rate × "+eur0(N($("#q_amt",b).value))+" = "+eur0(n*N($("#q_amt",b).value))):"—";
+  };
+  const syncDir=()=>{
+    const inflow=st.dir==="in";
+    $$("#q_dir button",b).forEach(x=>{ x.className=(x.dataset.d===st.dir)?(inflow?"on inflow":"on"):"" });
+    const se=$("#q_st",b);
+    if(se){ const op=Array.prototype.slice.call(se.options).find(x=>x.value==="pagato"); if(op) op.textContent=inflow?"Incassato":"Pagato" }
+    const mk=$("#q_mkw",b); if(mk) mk.classList.toggle("hide",inflow);
+    const am=$("#q_amt",b); if(am&&am.previousElementSibling) am.previousElementSibling.textContent=inflow?"Importo € (entrata)":"Importo €";
+    const ca=$("#q_cat",b); if(ca&&ca.previousElementSibling) ca.previousElementSibling.textContent=inflow?"Categoria":"Voce di costo";
+  };
+  $$("#q_dir button",b).forEach(bt=>bt.addEventListener("click",()=>{ st.dir=bt.dataset.d; syncDir() }));
+  syncDir(); hint();
+  const dq=$("#q_date",b); if(dq) dq.addEventListener("change",hint);
+  const rc=$("#q_rec",b); if(rc) rc.addEventListener("change",refreshRec);
+  const rn=$("#q_recn",b); if(rn) rn.addEventListener("input",refreshRec);
+  const ra=$("#q_amt",b); if(ra) ra.addEventListener("input",refreshRec);
+
+  const readForm=body=>({
+    label:$("#q_lab",body).value.trim(),supplier:$("#q_sup",body).value.trim(),
+    amount:N($("#q_amt",body).value),
+    weeks:clamp(N($("#q_wk",body).value)||1,1,26),
+    paidBy:$("#q_by",body)?$("#q_by",body).value:"",
+    cat:$("#q_cat",body).value,note:$("#q_note",body).value.trim(),
+    inflow:st.dir==="in",
+    noVat:!!($("#q_novat",body)&&$("#q_novat",body).checked)
+  });
+
+  modal({title:isNew?"Nuova voce di cassa":"Modifica voce di cassa",wide:true,
+    ok:isNew?"Aggiungi al piano":"Salva",body:b,
+    danger:isNew?null:"Elimina",
+    onDelete:async(body)=>{
+      const all=$("#q_all",body)&&$("#q_all",body).checked;
+      const targets=all&&it.recId
+        ?(S.plan||[]).filter(x=>x.recId===it.recId&&(N(x.recIdx)||0)>=(N(it.recIdx)||0))
+        :[it];
+      for(const t of targets) await del(ppath("plan/"+t.id));
+      await loadProjectData(S.pid); render();
+      toast(targets.length>1?(targets.length+" rate eliminate"):"Eliminato");
+      return true;
+    },
+    onOk:async(body)=>{
+      const f=readForm(body);
+      if(!f.amount){toast("Inserisci l'importo",true);return false}
+      const dv=$("#q_date",body).value;
+      if(!saneDate(dv)){ toast("Data non valida: controlla l'anno (dal 2015 al 2100)",true); return false }
+      const mk=$("#q_mk",body)&&$("#q_mk",body).checked;
+      const stato=mk?"pagato":$("#q_st",body).value;
+      const draw=pd(dv);
+      const base=Object.assign({},f,{date:dv,status:stato});
+
+      /* nuova serie mensile */
+      const recOn=isNew&&$("#q_rec",body)&&$("#q_rec",body).checked&&clamp(N($("#q_recn",body).value)||12,1,120)>1;
+      if(recOn){
+        const n=clamp(N($("#q_recn",body).value)||12,2,120);
+        const rid=uid("rec");
+        for(let k=0;k<n;k++){
+          const dk=iso(addMonthsKeep(draw,k));
+          if(!saneDate(dk)){ toast("La serie uscirebbe dall'intervallo delle date",true); return false }
+          const row=Object.assign({},base,{date:dk,recId:rid,recIdx:k+1,recTot:n,
+            status:k===0?stato:(stato==="pagato"?"confermato":stato)});
+          if(!await put(ppath("plan/"+uid("q")),row)) return false;
+        }
+        await loadProjectData(S.pid); render();
+        toast(n+(st.dir==="in"?" entrate mensili pianificate · ":" rate mensili pianificate · ")+eur0(n*f.amount)+" in totale");
+        return true;
+      }
+
+      if(isNew){
+        if(!await put(ppath("plan/"+uid("q")),base)) return false;
+        await loadProjectData(S.pid); render();
+        toast(st.dir==="in"?"Entrata pianificata":"Pagamento pianificato");
+        return true;
+      }
+
+      const all=$("#q_all",body)&&$("#q_all",body).checked&&it.recId;
+      let msg="Piano aggiornato";
+      if(all){
+        const targets=(S.plan||[]).filter(x=>x.recId===it.recId&&(N(x.recIdx)||0)>=(N(it.recIdx)||0));
+        for(const t of targets){
+          const upd=Object.assign({},f,{status:stato,date:t.id===it.id?base.date:(saneDate(t.date)?t.date:base.date)});
+          if(!await patch(ppath("plan/"+t.id),upd)) return false;
+        }
+        msg=targets.length+" rate aggiornate";
+      } else {
+        if(!await patch(ppath("plan/"+it.id),base)) return false;
+      }
+
+      /* allinea la lunghezza della serie mensile */
+      const recWant=$("#q_rec",body)&&$("#q_rec",body).checked;
+      if(recWant){
+        const nWant=clamp(N($("#q_recn",body).value)||1,1,120);
+        const rid=it.recId||uid("rec");
+        let serie=it.recId?(S.plan||[]).filter(x=>x.recId===it.recId).slice()
+                          :[Object.assign({},it,base)];
+        serie.sort((a,b)=>((N(a.recIdx)||0)-(N(b.recIdx)||0))||String(a.date||"").localeCompare(String(b.date||"")));
+        const fdate=pd((serie[0]&&saneDate(serie[0].date)?serie[0]:base).date)||draw;
+        for(let k=serie.length;k<nWant;k++){
+          const dk=iso(addMonthsKeep(fdate,k));
+          if(!saneDate(dk)) break;
+          const row=Object.assign({},f,{date:dk,
+            status:stato==="pagato"?"confermato":stato,recId:rid,recIdx:k+1,recTot:nWant});
+          if(!await put(ppath("plan/"+uid("q")),row)) return false;
+        }
+        for(let k=nWant;k<serie.length;k++) await del(ppath("plan/"+serie[k].id));
+        const keep=serie.slice(0,Math.min(nWant,serie.length));
+        for(let i2=0;i2<keep.length;i2++)
+          await patch(ppath("plan/"+keep[i2].id),{recId:rid,recIdx:i2+1,recTot:nWant});
+        msg=nWant>1?(nWant+(st.dir==="in"?" entrate mensili nel piano":" rate mensili nel piano"))
+                   :"Ricorrenza impostata su una sola rata";
+      } else if(it.recId){
+        const others=(S.plan||[]).filter(x=>x.recId===it.recId&&x.id!==it.id);
+        for(const o of others) await del(ppath("plan/"+o.id));
+        await patch(ppath("plan/"+it.id),{recId:"",recIdx:0,recTot:0});
+        msg="Ricorrenza rimossa, resta una voce singola";
+      }
+
+      if(mk){
+        await put(ppath("fin/"+uid("f")),{kind:"payment",supplier:base.supplier,desc:base.label||"Pagamento da piano",
+          amount:base.amount,date:iso(new Date()),method:"bonifico",paidBy:base.paidBy,cat:base.cat,by:S.me.id,noVat:!!base.noVat});
+      }
+      await loadProjectData(S.pid); render(); toast(msg); return true;
+    }});
+}
+
+(function(){
+  const st=document.createElement("style");
+  st.textContent=".fxrow{display:grid;grid-template-columns:1fr 170px;gap:10px;align-items:center;"+
+    "padding:8px 0;border-bottom:1px solid var(--line-2)}"+
+    ".fxrow .fn{min-width:0}.fxrow .fn b{display:block;font-size:13px}"+
+    ".fxrow .fn span{display:block;font-size:11px;color:var(--ink-3)}"+
+    ".fxrow .inp{padding:6px 8px;font-size:12.5px}"+
+    ".notice.warn{background:var(--bad-soft);border-color:var(--bad);color:var(--bad)}"+
+    "@media(max-width:620px){.fxrow{grid-template-columns:1fr;gap:5px}}";
+  document.head.appendChild(st);
+})();
+
+const APP_VER="v27 · 01.12.2026";
 
 /* ========================= INIT ========================= */
 const th=lsGet("repjt.theme"); document.documentElement.setAttribute("data-theme",th||"dark");
