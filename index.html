@@ -11703,7 +11703,44 @@ function focusTab(){
 const _renderV28=render;
 render=function(){ _renderV28.apply(null,arguments); setTimeout(focusTab,40) };
 
-const APP_VER="v28 · 18.12.2026";
+/* ======================================================================
+   v29 — I profili con accesso limitato non vedevano PIÙ NESSUNA operazione.
+     Causa: l'app leggeva l'intera collezione "projects". Le regole di
+     Firestore non filtrano: se fra i documenti ce n'è anche uno solo che
+     il profilo non può leggere, l'intera lettura viene rifiutata. Finché
+     esisteva una sola operazione andava bene; appena ne è nata una seconda
+     i soci hanno smesso di vedere anche quella loro.
+     Ora per i profili limitati si leggono solo i progetti consentiti,
+     uno per uno, come previsto dalle regole.
+   ====================================================================== */
+async function loadProjects(){
+  const pr=(S.me&&S.me.perms&&S.me.perms.projects);
+  if(!isMaster()&&Array.isArray(pr)){
+    const out=[];
+    for(const id of pr){
+      try{
+        const s=await S.db.doc("projects/"+id).get();
+        if(s&&s.exists) out.push(Object.assign({id:s.id},s.data()));
+      }catch(e){ /* progetto cancellato o non più consentito: lo salto */ }
+    }
+    S.projects=out.sort((a,b)=>String(a.name||"").localeCompare(String(b.name||"")));
+    return;
+  }
+  try{
+    const q=await S.db.collection("projects").get();
+    S.projects=q.docs.map(d=>Object.assign({id:d.id},d.data()))
+      .sort((a,b)=>String(a.name||"").localeCompare(String(b.name||"")));
+  }catch(e){ S.projects=[] }
+}
+
+/* data dell'ultimo accesso: con Firebase non veniva più registrata */
+const _afterLoginV29=afterLogin;
+afterLogin=function(){
+  try{ if(S.me&&S.me.id) patch("accounts/"+S.me.id,{lastLogin:new Date().toISOString()}) }catch(e){}
+  return _afterLoginV29.apply(null,arguments);
+};
+
+const APP_VER="v29 · 18.12.2026";
 
 /* ========================= INIT ========================= */
 const th=lsGet("repjt.theme"); document.documentElement.setAttribute("data-theme",th||"dark");
