@@ -11590,7 +11590,120 @@ function planModal(it){
   document.head.appendChild(st);
 })();
 
-const APP_VER="v27 · 01.12.2026";
+/* ======================================================================
+   v28 — resa su iPhone: colonne dei Gantt leggibili, KPI compatti,
+          fascicolo documenti a chip, barre trascinabili senza bloccare
+          lo scorrimento della pagina
+   ====================================================================== */
+(function(){
+  const css=[
+  "@media(max-width:700px){",
+  /* ---- intestazioni di pagina più compatte ---- */
+  "  .page-head h1{font-size:18.5px}",
+  "  .page-head .sub{font-size:12px;line-height:1.35}",
+  "  .page-head .row{gap:6px}",
+  "  .btn-sm{padding:7px 10px;font-size:12px}",
+  "  .card-h{flex-wrap:wrap;gap:7px 8px}",
+  "  .card-h h3{font-size:14.5px}",
+  "  .card-h .btn{flex:none}",
+  /* ---- KPI: due per riga, etichetta su una riga ---- */
+  "  .grid.g4{display:flex;flex-wrap:nowrap;overflow-x:auto;gap:8px;padding-bottom:2px;",
+  "        scroll-snap-type:x proximity;overscroll-behavior-x:contain}",
+  "  .grid.g4>.kpi{flex:0 0 auto;width:min(47%,176px);scroll-snap-align:start}",
+  "  .grid.g4>.kpi:hover{transform:none}",
+  "  .kpi{padding:11px 12px;border-radius:13px}",
+  "  .kpi .k{gap:6px;margin-bottom:6px}",
+  "  .kpi .k .ic{width:21px;height:21px;border-radius:6px}",
+  "  .kpi .k .ic svg{width:12px;height:12px}",
+  "  .kpi .k .eyebrow{font-size:9px;letter-spacing:.08em;line-height:1.25}",
+  "  .kpi .v{font-size:17px}",
+  "  .kpi .d{margin-top:3px;font-size:10.5px;line-height:1.3}",
+  /* ---- Gantt: nome sopra, numero sotto, niente troncature inutili ---- */
+  "  .g-left{width:172px}",
+  "  .g-row{height:46px}",
+  "  .g-row.grp{height:30px}",
+  "  .g-rowh{height:52px}",
+  "  .g-lh{padding:0 10px}",
+  "  .g-lh .eyebrow{font-size:8.5px;letter-spacing:.08em;line-height:1.2}",
+  "  .g-lh .eyebrow+.eyebrow{display:none}",
+  "  .g-li{display:grid;grid-template-columns:9px minmax(0,1fr);column-gap:7px;row-gap:1px;",
+  "        align-content:center;padding:0 8px 0 10px}",
+  "  .g-li>span:first-child:not(.nm){grid-row:1/span 2;align-self:center}",
+  "  .g-li>.nm:first-child{grid-column:1/-1}",
+  "  .g-li .nm{grid-column:2;font-size:12px;line-height:1.2;font-weight:700}",
+  "  .g-li .nm .dim{display:none}",
+  "  .g-li .tags{display:none}",
+  "  .g-li .wk{display:none!important}",
+  "  .g-li.pl .wk{display:block!important;grid-column:2;width:auto!important;text-align:left!important;",
+  "        font-size:11px!important;font-weight:600!important;color:var(--ink-3)!important}",
+  "  .g-li.pl .wk small{display:none}",
+  "  .g-li .pg{grid-column:2;width:auto;text-align:left;font-size:11px;color:var(--ink-3)}",
+  "  .g-li .pg::after{content:\"%\";opacity:.6}",
+  /* barre ricentrate nella riga più alta */
+  "  .pay-bar{top:10px;touch-action:pan-y}",
+  "  .g-bar{top:12px;touch-action:pan-y}",
+  "  .g-bar.gp{top:7px}",
+  "  .g-addrow{height:46px}",
+  "  .g-milestone{top:14px;touch-action:pan-y}",
+  "  .g-right{overscroll-behavior-x:contain;-webkit-overflow-scrolling:touch}",
+  "  .wk-lbl{padding:0 10px}",
+  "  .wk-lbl .eyebrow{font-size:8.5px}",
+  "  .g-addrow button{font-size:12px}",
+  "  .legend{padding:9px 11px;gap:4px 9px}",
+  "  .legend .li{font-size:10px}",
+  "  .legend .li:last-child{display:none}",
+  /* ---- Documenti: fasi come chip scorrevoli ---- */
+  "  .fold-side{display:flex;flex-direction:row;flex-wrap:nowrap;align-items:center;gap:6px;padding:9px 10px;",
+  "        overflow-x:auto;overflow-y:hidden}",
+  "  .fold-side .fsep{display:none}",
+  "  .fasei{width:auto;flex:none;white-space:nowrap;padding:7px 12px;border:1px solid var(--line);",
+  "        border-radius:999px;margin:0;background:var(--surface-2)}",
+  "  .fasei .bar,.fasei .fl{display:none}",
+  "  .fasei .fh{gap:7px}",
+  "  .fasei.on{background:var(--surface);border-color:var(--accent);box-shadow:none}",
+  "  .fasei .fn{font-size:12.5px}",
+  "  .fold-i{flex:none;white-space:nowrap}",
+  "  .dgrp>h4{font-size:10px}",
+  "  .fhead h3{font-size:15.5px}",
+  "  .fhead .sub{font-size:11.5px}",
+  /* ---- tabelle e modali ---- */
+  "  .tbl.resp td{font-size:13px}",
+  "  .modal-b{padding:14px}",
+  "  .modal-b .field{margin-bottom:10px}",
+  "  .modal-b .field label{margin-bottom:4px}",
+  "  .modal-b .inp{padding:10px 11px}",
+  "  .modal-b .perm{margin-top:6px}",
+  "  .uprow3 .inp,.clsrow .inp{font-size:16px}",
+  "}",
+  "@media(max-width:380px){",
+  "  .g-left{width:150px}",
+  "  .kpi .v{font-size:16px}",
+  "}"
+  ].join("\n");
+  const st=document.createElement("style"); st.textContent=css;
+  /* il foglio principale sta nel body: inserisco dopo l'ultimo <style> esistente */
+  const all=document.querySelectorAll("style"); const last=all[all.length-1];
+  if(last&&last.parentNode) last.parentNode.insertBefore(st,last.nextSibling);
+  else document.head.appendChild(st);
+})();
+
+/* la scheda attiva resta sempre visibile nella barra delle sezioni */
+function focusTab(){
+  try{
+    if(window.innerWidth>700) return;
+    const bar=document.querySelector(".tabs");
+    const t=bar&&bar.querySelector(".tab.on");
+    if(!bar||!t) return;
+    /* sposto solo la barra, non la pagina */
+    const x=t.offsetLeft-(bar.clientWidth-t.offsetWidth)/2;
+    if(bar.scrollTo) bar.scrollTo({left:Math.max(0,x),behavior:"smooth"});
+    else bar.scrollLeft=Math.max(0,x);
+  }catch(e){}
+}
+const _renderV28=render;
+render=function(){ _renderV28.apply(null,arguments); setTimeout(focusTab,40) };
+
+const APP_VER="v28 · 18.12.2026";
 
 /* ========================= INIT ========================= */
 const th=lsGet("repjt.theme"); document.documentElement.setAttribute("data-theme",th||"dark");
